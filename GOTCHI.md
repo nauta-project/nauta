@@ -63,7 +63,7 @@ What the evidence says so far (research notes, not results):
 | Useful long context | Indexer budget sweep [#27](https://github.com/nauta-project/nauta/issues/27); trained context management [#29](https://github.com/nauta-project/nauta/issues/29) |
 | Depth | Adaptive looping: replicate and port to llama.cpp [#28](https://github.com/nauta-project/nauta/issues/28) |
 | Knowledge outside the weights | Table precision, community tables, retrieval [#30](https://github.com/nauta-project/nauta/issues/30) |
-| KV cache precision | llama.cpp already applies a Hadamard rotation to quantized K/V by default (since April 2026). First experiment: KL against an f16 cache for q8_0/q8_0, q8_0/q4_0 and q4_0/q4_0, with the rotation on and off, on every backend (issue to open). Newer methods must pass the same test: TurboQuant forks, and HayateQuant (announced for ICLR 2027; the paper is not public yet) |
+| KV cache precision | llama.cpp already applies a Hadamard rotation to quantized K/V by default (since April 2026). First experiment: KL against an f16 cache for q8_0/q8_0, q8_0/q4_0 and q4_0/q4_0, with the rotation on and off, on every backend [#33](https://github.com/nauta-project/nauta/issues/33). Newer methods must pass the same test: TurboQuant forks, and HayateQuant (announced for ICLR 2027; the paper is not public yet) |
 | The Nauta engine | Context memory across VRAM, RAM and SSD on every OS, and a cheaper sparse-attention indexer: a design note is being written |
 | The harness | Based on pi, light, adapted to each model: a design note is being written |
 
