@@ -14,7 +14,7 @@ Options: --ctx 16384  --depths 0,8000  --port 8097  --out nauta_result.json  --y
 """
 import argparse, hashlib, json, os, platform, random, re, shlex, subprocess, sys, time, urllib.error, urllib.request
 
-KIT_VERSION = "0.1"
+KIT_VERSION = "0.2"
 EXPERIMENT = "E-001"
 ARMS = [("ub512", "control", ["-ub", "512"]), ("ub1024", "test", ["-ub", "1024"]),
         ("ub512", "aa", ["-ub", "512"]), ("ub1024", "test", ["-ub", "1024"])]
@@ -134,11 +134,97 @@ def median(xs):
     return s[len(s) // 2] if len(s) % 2 else (s[len(s) // 2 - 1] + s[len(s) // 2]) / 2
 
 
+def _is_path_like(token):
+    if token in ("", "-", "--"):
+        return False
+    if token.startswith("-"):
+        return False
+    # Windows drive letter like C:\foo or C:foo
+    if re.match(r"^[A-Za-z]:", token):
+        return True
+    return (os.sep in token) or (os.altsep and os.altsep in token) or token.startswith("~") or token.startswith(".")
+
+
+def _under_allowed(path, allowed_roots):
+    real = os.path.realpath(os.path.expanduser(path))
+    for root in allowed_roots:
+        root_real = os.path.realpath(root)
+        try:
+            common = os.path.commonpath([real, root_real])
+        except ValueError:
+            continue
+        if common == root_real:
+            return True
+    return False
+
+
+def _extra_tokens(extra):
+    return shlex.split(extra, posix=(os.name != "nt"))
+
+
+def validate_extra(extra, allowed_roots):
+    tokens = _extra_tokens(extra)
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        name = tok
+        value = None
+        if tok.startswith("--") and "=" in tok:
+            name, value = tok.split("=", 1)
+        name_l = name.lower()
+        if name_l == "--host":
+            if value is None:
+                if i + 1 >= len(tokens):
+                    raise ValueError("--host requires a value")
+                value = tokens[i + 1]
+                i += 1
+            host = value.strip().lower()
+            if host not in ("127.0.0.1", "localhost"):
+                raise ValueError("--extra may not set --host to %r (only 127.0.0.1/localhost)" % value)
+        elif name_l in ("--api-key", "--lora", "--slot-save-path", "--log-file"):
+            raise ValueError("--extra may not include %s" % name)
+        # Check path-like values in --flag=value form
+        if value is not None and _is_path_like(value):
+            if not _under_allowed(value, allowed_roots):
+                raise ValueError("--extra path is outside allowed folders: %s" % value)
+        # Check positional/path-like tokens (including values consumed above)
+        if value is None and _is_path_like(tok):
+            # skip the flag name itself (flags start with -)
+            if not _under_allowed(tok, allowed_roots):
+                raise ValueError("--extra path is outside allowed folders: %s" % tok)
+        # Also check the next token as a value for a known path-taking flag in non-= form
+        if value is None and name_l in ("--model", "-m", "--mmproj", "--lora", "--log-file", "--slot-save-path") and i + 1 < len(tokens):
+            # value will be checked on next iteration as a token; but lora/log-file/slot-save-path already banned
+            pass
+        i += 1
+    # Second pass: reject any path-like token outside allowed roots (catches values after flags)
+    for tok in tokens:
+        cand = tok
+        if tok.startswith("--") and "=" in tok:
+            cand = tok.split("=", 1)[1]
+        if _is_path_like(cand) and not _under_allowed(cand, allowed_roots):
+            raise ValueError("--extra path is outside allowed folders: %s" % cand)
+    return tokens
+
+
+def validate_out_path(out, cwd=None):
+    cwd = os.path.realpath(cwd or os.getcwd())
+    real = os.path.realpath(out)
+    try:
+        common = os.path.commonpath([real, cwd])
+    except ValueError:
+        common = None
+    if common != cwd:
+        raise ValueError("--out must resolve inside the current working folder: %s" % out)
+    return real
+
+
 def run_arm(args, order, arm, role, flags, logdir, long_prompts):
     log_path = os.path.join(logdir, "%02d_%s.log" % (order, arm))
-    cmd = [args.server, "-m", args.model, "--host", "127.0.0.1", "--port", str(args.port), "-c", str(args.ctx)] + flags + shlex.split(args.extra, posix=(os.name != "nt"))
+    cmd = [args.server, "-m", args.model, "--host", "127.0.0.1", "--port", str(args.port), "-c", str(args.ctx)] + flags + _extra_tokens(args.extra)
     run = {"order": order, "arm": arm, "role": role, "status": "failed", "prefill_tps": {}, "decode_tps": {}, "decode_samples": {}, "depth_tokens": {}}
     base = "http://127.0.0.1:%d" % args.port
+    print("      command: %s" % " ".join(shlex.quote(c) for c in cmd), flush=True)
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -206,10 +292,20 @@ def main():
     for p in (args.server, args.model):
         if not os.path.isfile(p):
             sys.exit("not found: %s" % p)
+    try:
+        validate_out_path(args.out)
+    except ValueError as e:
+        sys.exit(str(e))
+    allowed_roots = [os.path.dirname(os.path.realpath(args.server)), os.path.dirname(os.path.realpath(args.model))]
+    try:
+        validate_extra(args.extra, allowed_roots)
+    except ValueError as e:
+        sys.exit(str(e))
     depths = [d for d in (x.strip() for x in args.depths.split(",")) if d and d != "0"]
     if any(int(d) + 600 > args.ctx for d in depths):
         sys.exit("--ctx must be at least the largest depth + 600 tokens")
     print("Nauta Project kit %s | %s | 4 server loads, roughly 10-20 minutes, GPU and CPU busy meanwhile." % (KIT_VERSION, EXPERIMENT))
+    print("Kit SHA-256: %s" % sha256_file(os.path.abspath(__file__)))
     if not args.yes and input("Does the owner of this machine approve the run? Type yes: ").strip().lower() != "yes":
         sys.exit("not approved; nothing was run")
 
